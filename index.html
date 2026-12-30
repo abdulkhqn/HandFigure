@@ -22,6 +22,9 @@
   #status{position:fixed;left:12px;bottom:14px;z-index:4;background:rgba(5,8,4,.55);border:1px solid rgba(182,243,107,.25);border-radius:999px;padding:7px 14px;font-size:13px;color:#e8f3da;display:none}
   #title{position:fixed;top:14px;left:0;right:0;text-align:center;z-index:4;font-weight:800;letter-spacing:2px;font-size:14px;color:rgba(255,255,255,.85);text-shadow:0 2px 10px #000;display:none}
   #title span{color:#B6F36B}
+  #picker{position:fixed;left:0;right:0;bottom:52px;z-index:4;display:none;gap:8px;justify-content:center;flex-wrap:wrap;padding:0 10px}
+  #picker button{background:rgba(10,14,8,.72);color:#e8f3da;border:1px solid rgba(182,243,107,.35);border-radius:999px;padding:9px 14px;font-size:13px;font-weight:700}
+  #picker button.on{background:#B6F36B;color:#0a1405}
 </style>
 </head>
 <body>
@@ -29,6 +32,9 @@
 <canvas id="draw"></canvas>
 <div id="title">HAND <span>FIGURE</span></div>
 <div id="status">Haath camera ke saamne dikhao</div>
+<div id="picker">
+  <button data-f="auto" class="on">Auto</button><button data-f="one">Line</button><button data-f="two">Rectangle</button><button data-f="three">Triangle</button><button data-f="palm">Cube</button><button data-f="fist">Cylinder</button>
+</div>
 
 <div id="start">
   <h1>Hand <span>Figure</span></h1>
@@ -39,7 +45,7 @@
     <div class="g"><b>Khuli hatheli</b>Orange cube</div>
     <div class="g"><b>Mutthi</b>Safed cylinder</div>
     <div class="g"><b>3 ungli</b>Triangle</div>
-    <div class="g"><b>Dusra haath pinch</b>Size bada-chhota</div>
+    <div class="g"><b>Haath aage / piche</b>Figure aage / piche</div><div class="g"><b>5 ungli sikodo</b>Figure chhota</div>
   </div>
   <button id="go">Camera chalu karo</button>
   <div id="msg"></div>
@@ -49,10 +55,10 @@
 <script>
 const video=document.getElementById('cam'),canvas=document.getElementById('draw'),ctx=canvas.getContext('2d');
 const statusEl=document.getElementById('status');
-let W=0,H=0,angle=0,scale=1,targetScale=1,gesture='none',fps=0,frames=0,fpsTime=performance.now();
-let handPts=[]; // [{pts:[{x,y}...], color}]
+let W=0,H=0,angle=0,scale=1,targetScale=1,gesture='none',fps=0,frames=0,fpsTime=performance.now(),drawFps=0,drawFrames=0,drawTime=performance.now();
+let handPts=[];let selected='auto',depthScale=1,targetDepth=1,baseHand=0;
 const CONN=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
-function resize(){W=canvas.width=innerWidth*devicePixelRatio;H=canvas.height=innerHeight*devicePixelRatio;}
+function resize(){W=canvas.width=innerWidth;H=canvas.height=innerHeight;} // DPR 1: low-end phone par hang nahi
 addEventListener('resize',resize);resize();
 
 function fingersUp(lm){
@@ -71,13 +77,22 @@ function onResults(res){
     const up=fingersUp(hands[0]);const n=up.filter(Boolean).length;
     if(n===0)gesture='fist';else if(n===1)gesture='one';else if(n===2)gesture='two';
     else if(n===3)gesture='three';else gesture='palm';
+    if(selected!=='auto')gesture=selected;
+    // Depth: hand apparent size. Haath camera ke paas (aage) = bada, piche = chhota.
+    const handSize=dist(hands[0][0],hands[0][9]);
+    if(!baseHand)baseHand=handSize;
+    targetDepth=Math.max(0.35,Math.min(2.8,handSize/baseHand));
+    // 5 ungli sikodna: palm open but fingers together = figure chhota; failao = bada
+    const spread=dist(hands[0][8],hands[0][20])/Math.max(handSize,0.001);
+    let fingerScale=1;
+    if(n>=4)fingerScale=Math.max(0.35,Math.min(1.6,spread*0.9));
     if(hands.length>1){
-      const d=dist(hands[1][4],hands[1][8]); // pinch distance
-      targetScale=Math.max(0.35,Math.min(2.6,0.35+d*7));
-    }else targetScale=1;
-  }else targetScale=1;
+      const d=dist(hands[1][4],hands[1][8]);
+      targetScale=Math.max(0.35,Math.min(2.6,(0.35+d*7)))*fingerScale;
+    }else targetScale=fingerScale;
+  }else{targetScale=1;targetDepth=1;}
   const names={none:'Haath camera ke saamne dikhao',one:'1 ungli • Line',two:'2 ungli • Rectangle',three:'3 ungli • Triangle',palm:'Hatheli • Cube',fist:'Mutthi • Cylinder'};
-  statusEl.textContent=names[gesture]+(hands.length>1?' • Size x'+scale.toFixed(2):'')+' • '+fps+' fps';
+  statusEl.textContent=names[gesture]+' • Size x'+(scale*depthScale).toFixed(2)+' • '+drawFps+' fps';
 }
 
 function project(p,cx,cy,s,ax,ay){
@@ -92,14 +107,14 @@ function poly(pts,close=true){ctx.beginPath();pts.forEach((p,i)=>i?ctx.lineTo(p[
 
 function drawFigure(){
   if(gesture==='none')return;
-  const cx=W*0.66,cy=H*0.34,s=Math.min(W,H)*0.16*scale;
+  const cx=W*(0.66-0.10*Math.min(1,depthScale-1>0?depthScale-1:0)),cy=H*0.36,s=Math.min(W,H)*0.16*scale*depthScale;
   const ax=angle*0.7,ay=angle;
   ctx.lineWidth=Math.max(2,devicePixelRatio*1.6);ctx.lineJoin='round';
   if(gesture==='one'){
-    ctx.strokeStyle='#7df9ff';ctx.shadowColor='#7df9ff';ctx.shadowBlur=18*devicePixelRatio;
+    ctx.strokeStyle='#7df9ff';ctx.shadowColor='#7df9ff';ctx.shadowBlur=0;
     const a=project([-0.7,0,0],cx,cy,s,ax,ay),b=project([0.7,0,0],cx,cy,s,ax,ay);line(a,b);
   }else if(gesture==='two'||gesture==='three'){
-    ctx.strokeStyle=gesture==='two'?'#39ff88':'#ffd23f';ctx.shadowColor=ctx.strokeStyle;ctx.shadowBlur=20*devicePixelRatio;
+    ctx.strokeStyle=gesture==='two'?'#39ff88':'#ffd23f';ctx.shadowColor=ctx.strokeStyle;ctx.shadowBlur=0;
     const n=gesture==='two'?4:3,front=[],back=[];
     for(let i=0;i<n;i++){const t=i/n*Math.PI*2+Math.PI/4;
       front.push(project([Math.cos(t),Math.sin(t)*(gesture==='two'?1.35:1),-0.45],cx,cy,s,ax,ay));
@@ -108,15 +123,15 @@ function drawFigure(){
   }else if(gesture==='palm'){
     const pink=Math.max(0,Math.min(1,(scale-1)/1.2));
     const col='rgb(255,'+Math.round(140-60*pink)+','+Math.round(40+140*pink)+')';
-    ctx.strokeStyle=col;ctx.shadowColor=col;ctx.shadowBlur=16*devicePixelRatio;
+    ctx.strokeStyle=col;ctx.shadowColor=col;ctx.shadowBlur=0;
     const v=[[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
     const e=[[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
-    for(let k=0;k<5;k++){const f=1-k*0.16,pts=v.map(p=>project([p[0]*f,p[1]*f,p[2]*f],cx,cy,s,ax+k*0.05,ay+k*0.05));
+    for(let k=0;k<3;k++){const f=1-k*0.16,pts=v.map(p=>project([p[0]*f,p[1]*f,p[2]*f],cx,cy,s,ax+k*0.05,ay+k*0.05));
       ctx.globalAlpha=1-k*0.16;e.forEach(([a,b])=>line(pts[a],pts[b]));}
     ctx.globalAlpha=1;
   }else if(gesture==='fist'){
-    ctx.strokeStyle='#eaf6ff';ctx.shadowColor='#bfe6ff';ctx.shadowBlur=18*devicePixelRatio;
-    const rings=7,seg=28;let prev=null;
+    ctx.strokeStyle='#eaf6ff';ctx.shadowColor='#bfe6ff';ctx.shadowBlur=0;
+    const rings=5,seg=18;let prev=null;
     for(let r=0;r<rings;r++){const z=-0.9+r*(1.8/(rings-1)),pts=[];
       for(let i=0;i<seg;i++){const t=i/seg*Math.PI*2;pts.push(project([Math.cos(t),Math.sin(t),z],cx,cy,s,ax,ay));}
       poly(pts);
@@ -134,26 +149,28 @@ function drawHands(){
   });
 }
 function loop(){
-  angle+=0.02;scale+=(targetScale-scale)*0.12;
+  drawFrames++;const dn=performance.now();if(dn-drawTime>=1000){drawFps=drawFrames;drawFrames=0;drawTime=dn;}
+  angle+=0.02;scale+=(targetScale-scale)*0.12;depthScale+=(targetDepth-depthScale)*0.08;
   ctx.clearRect(0,0,W,H);drawFigure();drawHands();
   requestAnimationFrame(loop);
 }
 loop();
 
+document.querySelectorAll('#picker button').forEach(b=>b.onclick=()=>{selected=b.dataset.f;baseHand=0;document.querySelectorAll('#picker button').forEach(x=>x.classList.toggle('on',x===b));});
 document.getElementById('go').onclick=async()=>{
   const msg=document.getElementById('msg');
   msg.textContent='Camera khul raha hai...';
   try{
-    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:480},height:{ideal:360}},audio:false});
     video.srcObject=stream;await video.play();
     document.getElementById('start').style.display='none';
-    statusEl.style.display='block';document.getElementById('title').style.display='block';
+    statusEl.style.display='block';document.getElementById('title').style.display='block';document.getElementById('picker').style.display='flex';
     const hands=new Hands({locateFile:f=>'https://cdn.jsdelivr.net/npm/@mediapipe/hands/'+f});
     hands.setOptions({maxNumHands:2,modelComplexity:0,minDetectionConfidence:0.6,minTrackingConfidence:0.5});
     hands.onResults(onResults);
-    let busy=false;
+    let busy=false,lastSend=0;
     (async function pump(){
-      if(!busy&&video.readyState>=2){busy=true;try{await hands.send({image:video});}catch(e){}busy=false;}
+      const t=performance.now();if(!busy&&video.readyState>=2&&t-lastSend>42){lastSend=t;busy=true;try{await hands.send({image:video});}catch(e){}busy=false;}
       requestAnimationFrame(pump);
     })();
   }catch(e){
